@@ -106,9 +106,9 @@ class Dependency(BaseModel):
             "task_id", "id", "task", "taskId", "ID", "TaskID"
         ),
     )
-    # FIX: Added 'Dependencies' (PascalCase) alias
+    # FIX: Added 'Dependencies' (PascalCase) alias; default=[] for small models
     dependent_on: List[str] = Field(
-        ...,
+        default=[],
         validation_alias=AliasChoices(
             "dependent_on",
             "dependencies",

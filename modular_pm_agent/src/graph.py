@@ -2,8 +2,9 @@ from langgraph.graph import StateGraph, END
 from langgraph.checkpoint.memory import MemorySaver
 from src.state import AgentState
 from src.nodes import (
-    scope_decomposition_node, dependency_mapping_node, 
-    smart_scheduler_node, resource_allocation_node, 
+    scope_decomposition_node, dependency_mapping_node,
+    smart_scheduler_node, resource_allocation_node,
+    compact_schedule_node,
     risk_audit_node, optimization_insight_node
 )
 
@@ -22,6 +23,7 @@ def build_graph():
     workflow.add_node("mapper", dependency_mapping_node)
     workflow.add_node("scheduler", smart_scheduler_node)
     workflow.add_node("allocator", resource_allocation_node)
+    workflow.add_node("compactor", compact_schedule_node)
     workflow.add_node("auditor", risk_audit_node)
     workflow.add_node("optimizer", optimization_insight_node)
 
@@ -30,7 +32,8 @@ def build_graph():
     workflow.add_edge("scoper", "mapper")
     workflow.add_edge("mapper", "scheduler")
     workflow.add_edge("scheduler", "allocator")
-    workflow.add_edge("allocator", "auditor")
+    workflow.add_edge("allocator", "compactor")
+    workflow.add_edge("compactor", "auditor")
     workflow.add_conditional_edges("auditor", routing_logic)
     workflow.add_edge("optimizer", "scheduler")
 

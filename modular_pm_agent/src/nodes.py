@@ -46,18 +46,39 @@ SafeInt = Annotated[int, BeforeValidator(force_int)]
 # --- 1. Scoper ---
 def scope_decomposition_node(state: AgentState):
     print("--- Node: Scoper ---")
-    prompt = f"""
-    Project: {state['project_description']}
-    Team Skills: {[m.skills for m in state['team'].team_members]}
-    
-    DECOMPOSITION RULES:
-    1. Break the project into **AT LEAST 10-15 granular tasks**.
-    2. No task should exceed 3 days. If a task is longer, break it down further.
-    3. Include specific tasks for: Setup, Database, API, Frontend Components, Testing, Security, and Deployment.
-    4. REQUIRED JSON FIELDS: 'task_name', 'task_description', 'estimated_day', 'required_skill'.
-    
-    Return a comprehensive JSON list.
-    """
+    team_info = "\n".join(
+        [f"- {m.name} | {m.role} | Skills: {m.skills} | Seniority: {m.seniority}"
+         for m in state['team'].team_members]
+    )
+    prompt = f"""You are a senior technical project manager. Decompose the following project into
+an actionable, developer-ready task list.
+
+PROJECT: {state['project_description']}
+
+TEAM:
+{team_info}
+
+DECOMPOSITION RULES:
+1. Create **15-20 granular, actionable tasks** — each with a clear deliverable.
+2. No task may exceed **2 days**. If it would, split it into smaller pieces.
+3. Write each task_description as a mini-spec: state what is built, the acceptance criteria, and any key technical decisions.
+4. Assign required_skill based on what the task actually needs — match against the team's real skills listed above.
+5. Order tasks logically by phase. Every plan MUST include tasks across ALL of these phases:
+   - **Environment & Setup** (repo, CI/CD, dev tooling)
+   - **Data Layer** (database schema, migrations, ORM/models)
+   - **Backend / API** (endpoints, auth, business logic)
+   - **Frontend / UI** (components, pages, state management)
+   - **Integration** (connecting frontend to backend, third-party services)
+   - **Testing** (unit, integration, and end-to-end tests)
+   - **Security & Hardening** (auth, input validation, secrets management)
+   - **Deployment & DevOps** (containerization, hosting, monitoring)
+6. Ensure no single team member would be assigned more than 40% of all tasks — spread work across available skills.
+7. Identify at least 2 tasks that are parallelizable (can start at the same time with no dependency on each other).
+
+REQUIRED JSON FIELDS per task: 'task_name', 'task_description', 'estimated_day', 'required_skill'.
+
+Return a comprehensive JSON list.
+"""
     struct_llm = llm.with_structured_output(TaskList, method="json_mode")
     response = struct_llm.invoke(prompt)
 
@@ -75,7 +96,15 @@ def dependency_mapping_node(state: AgentState):
     tasks_fmt = "\n".join(
         [f"ID: {t.id} | Name: {t.task_name}" for t in state["tasks"].task]
     )
-    prompt = f"Map dependencies for:\n{tasks_fmt}\nReturn JSON matching DependencyList. Use IDs."
+    prompt = f"""Map dependencies between these tasks. For each task, list which other task IDs it depends on (must finish before it can start). If a task has no dependencies, use an empty list.
+
+TASKS:
+{tasks_fmt}
+
+Return JSON in EXACTLY this format:
+{{"dependencies": [{{"task_id": "<ID>", "dependent_on": ["<other_id>", ...]}}, ...]}}
+
+Every task must appear. Use task IDs only."""
     struct_llm = llm.with_structured_output(DependencyList, method="json_mode")
     response = struct_llm.invoke(prompt)
     return {"dependencies": response.dependencies}
@@ -100,7 +129,7 @@ def smart_scheduler_node(state: AgentState):
         def wrap(cls, data):
             target = data
             if isinstance(data, dict):
-                for key in ["tasks", "schedule", "items", "timeline", "task_schedules"]:
+                for key in ["tasks", "schedule", "items", "timeline", "task_schedules", "task_schedule"]:
                     if key in data:
                         target = data[key]
                         break
@@ -124,10 +153,11 @@ def smart_scheduler_node(state: AgentState):
 
     task_map = {t.id: t for t in state["tasks"].task}
     task_map.update({t.task_name: t for t in state["tasks"].task})
+    task_map_lower = {k.lower(): v for k, v in task_map.items()}
 
     final_sched = []
     for item in resp.items:
-        task = task_map.get(str(item.task_id))
+        task = task_map.get(str(item.task_id)) or task_map_lower.get(str(item.task_id).lower())
         if task:
             s = item.start if item.start >= 0 else 0
             e = item.end if item.end >= 0 else s + 1
@@ -185,12 +215,18 @@ def resource_allocation_node(state: AgentState):
                     for member, tasks in target.items():
                         if isinstance(tasks, list):
                             for t in tasks:
-                                # Extract task_id from the nested dict
-                                t_id = t.get("task_id") or t.get("id") or t.get("task")
-                                if t_id:
+                                if isinstance(t, str):
+                                    # Plain string list: ["task_id_1", "task_id_2"]
                                     flattened.append(
-                                        {"task_id": t_id, "member_name": member}
+                                        {"task_id": t, "member_name": member}
                                     )
+                                elif isinstance(t, dict):
+                                    # Dict list: [{"task_id": "1"}, ...]
+                                    t_id = t.get("task_id") or t.get("id") or t.get("task")
+                                    if t_id:
+                                        flattened.append(
+                                            {"task_id": t_id, "member_name": member}
+                                        )
                     if flattened:
                         return {"allocs": flattened}
 
@@ -209,22 +245,114 @@ def resource_allocation_node(state: AgentState):
                 return {"allocs": target}
             return data
 
-    prompt = f"Allocate tasks: {state['tasks']} to Team: {state['team']}. IMPORTANT: Return JSON."
+    team_size = len(state['team'].team_members)
+    task_count = len(state['tasks'].task)
+    max_per_person = (task_count // team_size) + 2
+
+    team_info = "\n".join(
+        [f"- {m.name} | {m.role} | Skills: {m.skills} | Seniority: {m.seniority}"
+         for m in state['team'].team_members]
+    )
+    prompt = f"""You are a resource allocation specialist. Assign each task to exactly one team member.
+
+TASKS:
+{state['tasks']}
+
+TEAM:
+{team_info}
+
+ALLOCATION RULES:
+1. **WORKLOAD BALANCE IS THE TOP PRIORITY.** Each member must get between {task_count // team_size - 1} and {max_per_person} tasks. No exceptions.
+2. Match tasks to members by skill relevance — but a rough skill match with balanced workload is BETTER than a perfect skill match with imbalanced workload.
+3. Junior members should get lower-risk, well-defined tasks (setup, testing, documentation).
+4. Senior members should get architecture, security, and integration tasks.
+5. No single team member may be assigned more than {max_per_person} tasks.
+6. Use EXACT team member names as listed above.
+
+Return JSON.
+"""
     struct_llm = llm.with_structured_output(SimpleAlloc, method="json_mode")
     resp = struct_llm.invoke(prompt)
 
     task_map = {t.id: t for t in state["tasks"].task}
     task_map.update({t.task_name: t for t in state["tasks"].task})
+    # Case-insensitive task lookup
+    task_map_lower = {k.lower(): v for k, v in task_map.items()}
+
     member_map = {m.name: m for m in state["team"].team_members}
+    # Case-insensitive member lookup
+    member_map_lower = {m.name.lower(): m for m in state["team"].team_members}
 
     final_allocs = []
     for a in resp.allocs:
-        task = task_map.get(str(a.task_id))
-        member = member_map.get(a.member_name)
+        task = task_map.get(str(a.task_id)) or task_map_lower.get(str(a.task_id).lower())
+        member = member_map.get(a.member_name) or member_map_lower.get(a.member_name.lower())
+        # Partial name match as last resort (e.g., "Alice Johnson" -> "Alice")
+        if not member:
+            for name, m in member_map.items():
+                if name.lower() in a.member_name.lower() or a.member_name.lower() in name.lower():
+                    member = m
+                    break
         if task and member:
             final_allocs.append(TaskAllocation(task=task, team_member=member))
+        elif task and not member:
+            print(f"  [WARN] No team member match for '{a.member_name}' on task '{a.task_id}'")
+
+    # Safety net: assign any tasks the LLM missed to the least-loaded member
+    allocated_task_ids = {a.task.id for a in final_allocs}
+    all_tasks = state["tasks"].task
+    unallocated = [t for t in all_tasks if t.id not in allocated_task_ids]
+
+    if unallocated:
+        from collections import Counter
+        load = Counter(a.team_member.name for a in final_allocs)
+        # Ensure all members appear in the counter
+        for m in state["team"].team_members:
+            load.setdefault(m.name, 0)
+
+        for t in unallocated:
+            least_loaded_name = min(load, key=load.get)
+            member = member_map[least_loaded_name]
+            final_allocs.append(TaskAllocation(task=t, team_member=member))
+            load[least_loaded_name] += 1
+            print(f"  [AUTO] Assigned unmatched task '{t.task_name}' to {least_loaded_name}")
 
     return {"task_allocations": TaskAllocationList(task_allocations=final_allocs)}
+
+
+# --- 4b. Schedule Compactor ---
+def compact_schedule_node(state: AgentState):
+    """Remove per-person gaps by packing each member's tasks back-to-back."""
+    print("--- Node: Compactor ---")
+    schedule = state["schedule"].schedule
+    allocations = state["task_allocations"].task_allocations
+
+    # Build lookup: task_id -> assigned member name
+    alloc_map = {a.task.id: a.team_member.name for a in allocations}
+
+    # Group scheduled tasks by member
+    from collections import defaultdict
+    by_member = defaultdict(list)
+    for item in schedule:
+        member = alloc_map.get(item.task.id, "Unassigned")
+        by_member[member].append(item)
+
+    # Sort each member's tasks by original start_day, then compact
+    compacted = []
+    for member, items in by_member.items():
+        items.sort(key=lambda x: x.start_day)
+        next_start = items[0].start_day  # preserve their first task's start
+        for item in items:
+            duration = max(1, item.end_day - item.start_day)
+            compacted.append(TaskSchedule(
+                task=item.task,
+                start_day=next_start,
+                end_day=next_start + duration,
+            ))
+            next_start += duration
+
+    print(f"  Compacted schedule for {len(by_member)} members.")
+    return {"schedule": Schedule(schedule=compacted)}
 
 
 # --- 5. Auditor ---

@@ -1,13 +1,13 @@
 import os
 from dotenv import load_dotenv
-from langchain_groq import ChatGroq
+from langchain_ollama import ChatOllama
 
 # Load environment variables
 load_dotenv()
 
 # Setup the LLM
 # You can switch models here easily
-LLM_MODEL = "llama-3.3-70b-versatile"
+LLM_MODEL = "qwen2.5:7b"
 TEMPERATURE = 0.3
 
-llm = ChatGroq(model=LLM_MODEL, temperature=TEMPERATURE)
+llm = ChatOllama(model=LLM_MODEL, temperature=TEMPERATURE)
